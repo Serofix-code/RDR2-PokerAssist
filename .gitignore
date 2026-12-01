@@ -1,0 +1,6 @@
+build/
+*.obj
+*.pdb
+*.log
+*.state.txt
+*.cmd
