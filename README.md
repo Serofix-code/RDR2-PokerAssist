@@ -1,79 +1,89 @@
-# PokerAssist: RDR2 Story Mode poker mod
+# PokerAssist
 
-A ScriptHookRDR2 script for Red Dead Redemption 2 **Story Mode** poker. It adds:
+A ScriptHookRDR2 mod for the card games in Red Dead Redemption 2 Story Mode. Works at poker and blackjack tables.
 
-- **Peek**: shows every opponent's hole cards and the board cards that are coming next.
-- **Advisor**: reads how the hand will end and tells you plainly: **RAISE – you WIN at showdown** or **FOLD – you lose** (and to whom). If it can't see the whole board, it shows your win chance, what to do, and your outs instead.
-- **Auto-win**: right after the deal it reorders the undealt deck so the flop, turn and river give you the winning hand. Your own cards aren't touched, so the cards on the table match what the game scores.
+Poker:
+- See every opponent's hole cards and the board cards that are coming.
+- The panel tells you to raise, call or fold, and who beats you if you'd lose.
+- Auto-win (or F9) reorders the undealt deck so the flop, turn and river make you the winner.
 
-You don't need to calibrate anything. The mod reads the game's own poker data as soon as you sit down.
+Blackjack:
+- See the dealer's face-down card and the next cards in the deck.
+- The panel tells you to hit, stand or double, and what you and the dealer will end on.
+- Auto-win (or F9) reorders the deck on your turn so you win the hand.
 
-> **Story Mode only.** ScriptHookRDR2 doesn't run in Red Dead Online, and this mod isn't meant for it.
-> **Game version:** made for RDR2 PC **1.0.1491.50** (the current Steam/Rockstar build). If another build moves the game's data around, the mod says so on screen and falls back to the manual advisor.
+There's nothing to set up. Sit down at a table and the panel shows up on the right.
+
+Story Mode only. Built for RDR2 PC 1.0.1491.50 (the current Steam and Rockstar build). If a game update moves things around, the panel says so instead of showing wrong cards.
 
 ## Install
 
-1. Install [ScriptHookRDR2](http://www.dev-c.com/rdr2/scripthookrdr2/) (`ScriptHookRDR2.dll` + `dinput8.dll` next to `RDR2.exe`).
-2. Download `PokerAssist.asi` and `PokerAssist.ini` from [Releases](../../releases) and put them next to `RDR2.exe`.
-3. Start Story Mode and sit at a poker table. The **PEEK** and **ADVISOR** panels appear at the top right.
+1. Install [ScriptHookRDR2](http://www.dev-c.com/rdr2/scripthookrdr2/) (`ScriptHookRDR2.dll` and `dinput8.dll` next to `RDR2.exe`).
+2. Put `PokerAssist.asi` and `PokerAssist.ini` from [Releases](../../releases) next to `RDR2.exe`.
+3. Start Story Mode and sit at a poker or blackjack table.
 
 ## Keys
 
-| Key | Does |
+| Key | |
 |---|---|
-| F7 | Open / close the menu (turn Peek, Advisor and Auto-win on or off) |
-| F9 | Rig this hand now (stack the deck so you win) |
-| Up / Down, Left / Right, Enter, Backspace | Use the menu |
+| F7 | Menu |
+| F9 | Rig this hand |
+| Arrows, Enter, Backspace | Move around the menu |
 
-You can change the keys and the defaults in `PokerAssist.ini`.
+Keys and defaults can be changed in `PokerAssist.ini`.
 
 ## How it works
 
-Story Mode poker is run by one of the game's own scripts, **`poker_sp`**. Like every RAGE script, it keeps its variables ("script locals") on its thread's stack, in 8-byte slots at fixed positions. The mod:
+Each minigame is run by one of the game's own scripts: `poker_sp` and `bjack_sp`. A script keeps its variables ("script locals") on its thread's stack in 8-byte slots at fixed positions. The mod finds the game's list of script threads with a byte signature, picks the right script by its name hash (`joaat`), and reads the table straight out of those slots.
 
-1. Finds the game's list of running script threads, using a byte signature in `RDR2.exe`.
-2. Picks the thread whose script hash is `joaat("poker_sp")`, and reads its stack.
-3. Reads the table at fixed slot numbers ([src/pokertable.h](src/pokertable.h)):
+Cards are two slots, `{rank 2..14, suit}` (suits 0 hearts, 1 diamonds, 2 spades, 3 clubs). Both games deal from a single 52-card deck in order from a cursor, without burning cards, so every card that's still to come is already sitting in the deck. That's what makes the predictions exact, and it's why rigging is just swapping undealt cards around. The deck is still a normal 52-card deck afterwards.
 
-| What | Slot (build 1491.50) |
+Poker slots ([src/pokertable.h](src/pokertable.h)):
+
+| | Slot |
 |---|---|
-| Your seat number | 137 |
-| Table (the poker engine's copy) | 1404 |
-| Board cards / how many are face up | 1420 + 2i / 1442 |
-| Seat *s* (6 seats, 56 slots each) | 1444 + 56s; hole cards at +8, state at +6 |
-| Deck (52 cards) / next card to deal | 2011 + 2i / 2115 |
+| Your seat | 137 |
+| Table | 1404 |
+| Board cards / face-up count | 1420 + 2i / 1442 |
+| Seat *s* (6 seats, 56 slots each) | 1444 + 56s, hole cards at +8, state at +6 |
+| Deck / cursor | 2011 + 2i / 2115 |
 
-A card is two slots: `{rank 2..14, suit}` with suits `0=Hearts 1=Diamonds 2=Spades 3=Clubs`, and `-1` for "no card". The deck is dealt in order from the cursor with no burn cards. So the rest of the board is just the next cards in the deck, and the mod can predict it. **Auto-win** tries random selections of the undealt cards and keeps the one that beats every opponent still in the hand with your best possible hand. It then swaps those cards into the next deal positions. The deck is still a full, valid 52-card deck afterwards.
+Blackjack slots ([src/blackjack.h](src/blackjack.h)):
 
-## Where the knowledge came from (credits)
+| | Slot |
+|---|---|
+| Your seat | 23 |
+| Table | 770 |
+| Dealer hand (card 0 is the face-down one) | 772, cards at 773 + 2i, count at 795 |
+| Seat *s* (4 seats, 60 slots each) | 798 + 60s, hands at +9 (25 slots each), hand count at +59 |
+| Deck / cursor | 1363 + 2i / 1467 |
 
-None of this was guessed. It comes from other people's open research, and this project wouldn't exist without it:
+In blackjack the players after you also draw from the deck before the dealer. The advice assumes they hit below 17 and says "guess" when that matters. When you're the last to play it's exact.
 
-- **[Evasion3356/PokerCheat](https://github.com/Evasion3356/PokerCheat)**: a Story Mode poker mod for build 1491.50. Its author traced the `poker_sp` script locals in the decompiled script and confirmed them live in the game. That covers the table location (`uLocal_14.f_114.f_1276`), the board, seat and deck layouts, the suit numbering, the deck cursor, and the fact that there are no burn cards. **All the slot numbers above come from that project.**
-- **[YimMenu/HorseMenu](https://github.com/YimMenu/HorseMenu)**: the byte signature for the script thread list, `48 8D 0D ? ? ? ? E8 ? ? ? ? EB 0B 8B 0D` (a `lea rcx,[rip+X]` pointing at the `rage::atArray<scrThread*>`).
-- **[YimMenu/RDR-Classes](https://github.com/YimMenu/RDR-Classes)**: the layout of `rage::scrThread` / `scrThreadContext`: thread id at `+0x08`, script hash at `+0x0C`, stack size at `+0x58`, stack pointer at `+0x6B8`.
-- **[Red-Mods/RDR2-Decompiled-Scripts](https://github.com/Red-Mods/RDR2-Decompiled-Scripts)**: decompiled RDR2 scripts, poker included, for reading how the game's poker logic works.
-- **[ScriptHookRDR2](http://www.dev-c.com/rdr2/scripthookrdr2/)** by Alexander Blade: runs `.asi` scripts and gives access to the game's native functions.
+## Credits
 
-Only facts (slot numbers, offsets, a byte signature) were taken from these projects. All of the code here is written from scratch.
+The slot numbers weren't guessed. They come from other people's research:
 
-### What didn't work (and why it's still in the code)
+- [Evasion3356/PokerCheat](https://github.com/Evasion3356/PokerCheat): traced the `poker_sp` locals in the decompiled script and confirmed them in game. All the poker slot numbers come from there.
+- [Evasion3356/BlackjackCheat](https://github.com/Evasion3356/BlackjackCheat): the same for `bjack_sp`. All the blackjack slot numbers, the dealer's card order and the "stands on all 17s" rule come from there, as does the trick for drawing text in the game's own fonts.
+- [YimMenu/HorseMenu](https://github.com/YimMenu/HorseMenu): the byte signature for the script thread list.
+- [YimMenu/RDR-Classes](https://github.com/YimMenu/RDR-Classes): the `scrThread` layout (hash at +0x0C, stack size at +0x58, stack at +0x6B8).
+- [Red-Mods/RDR2-Decompiled-Scripts](https://github.com/Red-Mods/RDR2-Decompiled-Scripts): the decompiled scripts.
+- [alloc8or/rdr3-nativedb-data](https://github.com/alloc8or/rdr3-nativedb-data): native hashes.
+- [ScriptHookRDR2](http://www.dev-c.com/rdr2/scripthookrdr2/) by Alexander Blade.
 
-The first version tried to find the cards the way Cheat Engine does: scan all memory for your two cards, then narrow it down hand by hand ([src/scanner.cpp](src/scanner.cpp)). In the real game it never locked on, and it produced false matches. It searched for a card stored as *one* number, but the game stores each card as a *rank slot plus a suit slot*. The scanner is still there as a fallback (F7 > Calibrate) for builds where the slot numbers above are wrong. **Manual cards** (F7 > Manual) runs the advisor on cards you type in, with no memory reading at all.
+Only facts were taken from these (slot numbers, offsets, a signature, native hashes). The code here is my own.
+
+Notes on dominoes and Five Finger Fillet, which could be next, are in [docs/MINIGAMES.md](docs/MINIGAMES.md).
+
+### The old approach
+
+The first version looked for your cards the way Cheat Engine does, by scanning memory for them hand after hand ([src/scanner.cpp](src/scanner.cpp)). It never locked on reliably, because it looked for each card as one number while the game stores a rank slot and a suit slot. It's still in the menu under Advanced as a fallback for other game builds, and Manual cards runs the poker advice on cards you type in.
 
 ## Build
 
-Run `build.bat`. It needs Visual Studio 2022 or its Build Tools. It builds and runs the offline tests (`tests/tests.cpp`, including a fake `poker_sp` stack), then builds `build\PokerAssist.asi`.
-
-## Files
-
-- `src/pokertable.*`: finds the `poker_sp` script, reads the table, predicts the board, stacks the deck
-- `src/cards.*`: hand evaluator, win chance, advice
-- `src/main.cpp`: overlays, menu, hotkeys, auto-win, settings
-- `src/shv.h`: ScriptHookRDR2 binding (exports looked up at runtime, no SDK needed) and drawing natives
-- `src/scanner.*`: the old memory-scan calibration (fallback)
-- `tests/tests.cpp`: offline tests
+Run `build.bat` (needs Visual Studio 2022 or the Build Tools). It builds and runs the offline tests in `tests/tests.cpp`, which use fake poker and blackjack tables, then builds `build\PokerAssist.asi`.
 
 ## License
 
-[MIT](LICENSE). Do what you like with it.
+[MIT](LICENSE)

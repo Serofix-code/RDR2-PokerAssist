@@ -76,6 +76,9 @@ inline void SetTextScale(float a, float b) { Invoke<void>(0x4170B650590B3B00ull,
 inline void SetTextColor(int r, int g, int b, int a) { Invoke<void>(0x50A41AD966910F03ull, r, g, b, a); }
 inline void SetTextCentre(bool c) { Invoke<void>(0xBE5261939FBECB8Cull, c); }
 inline void DisplayText(const char* s, float x, float y) { Invoke<void>(0xD79334A4BB99BAD1ull, s, x, y); }
+// UIDEBUG text: draws HTML-ish formatted text in the game's own fonts (<FONT FACE='$title'>).
+inline void BgSetTextColor(int r, int g, int b, int a) { Invoke<void>(0x16FA5CE47F184F1Eull, r, g, b, a); }
+inline void BgDisplayText(const char* s, float x, float y) { Invoke<void>(0x16794E044C9EFB58ull, s, x, y); }
 inline void DrawRect(float x, float y, float w, float h, int r, int g, int b, int a) {
     Invoke<void>(0x405224591DF02025ull, x, y, w, h, r, g, b, a, false, false);
 }

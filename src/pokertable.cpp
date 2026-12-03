@@ -197,6 +197,11 @@ static uintptr_t FindThreadArray() {
 }
 
 uint64_t* FindPokerStack(uint32_t& slots, std::string& error) {
+    static const uint32_t hash = Joaat("poker_sp");
+    return FindScriptStack(hash, slots, error);
+}
+
+uint64_t* FindScriptStack(uint32_t hash, uint32_t& slots, std::string& error) {
     static uintptr_t arr = 0;
     static DWORD nextTry = 0;
     slots = 0;
@@ -206,7 +211,6 @@ uint64_t* FindPokerStack(uint32_t& slots, std::string& error) {
         arr = FindThreadArray();
         if (!arr) { error = "script list not found (game version?)"; return nullptr; }
     }
-    static const uint32_t hash = Joaat("poker_sp");
     struct { uintptr_t data; uint16_t size, count; } a{};
     if (!SafeCopy(&a, reinterpret_cast<void*>(arr), sizeof a) || !a.data || a.size > 4096) {
         error = "script list unreadable";
@@ -225,7 +229,7 @@ uint64_t* FindPokerStack(uint32_t& slots, std::string& error) {
         if (id && h == hash && stack) {
             uint64_t probe;
             if (!SafeCopy(&probe, reinterpret_cast<void*>(stack + uintptr_t(stackSize ? stackSize - 1 : 0) * 8), 8)) {
-                error = "poker script stack unreadable";
+                error = "script stack unreadable";
                 return nullptr;
             }
             slots = stackSize;
@@ -233,7 +237,7 @@ uint64_t* FindPokerStack(uint32_t& slots, std::string& error) {
             return reinterpret_cast<uint64_t*>(stack);
         }
     }
-    error.clear();   // poker_sp simply isn't running
+    error.clear();   // the script simply isn't running
     return nullptr;
 }
 

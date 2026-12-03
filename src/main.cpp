@@ -1,5 +1,6 @@
 // main.cpp - PokerAssist: peek, advisor and auto-win for RDR2 Story Mode poker.
 // A ScriptHookRDR2 .asi script. ScriptHookRDR2 only runs in Story Mode.
+#include "blackjack.h"
 #include "cards.h"
 #include "pokertable.h"
 #include "scanner.h"
@@ -154,17 +155,37 @@ bool PressedAny(int a, int b, bool repeat = false) { return Pressed(a, repeat) |
 // ------------------------------------------------------------------ drawing
 
 struct Col { int r, g, b, a; };
-const Col kWhite{235, 235, 235, 255}, kGrey{150, 150, 150, 255}, kGold{230, 190, 90, 255},
-    kGreen{120, 220, 120, 255}, kRed{235, 95, 85, 255}, kYellow{240, 220, 110, 255}, kBlue{130, 180, 240, 255};
+// Colours close to the game's own menus: off-white text on black, a parchment tone
+// for headings, and the game's dull red / green for losing and winning.
+const Col kWhite{232, 228, 218, 255}, kGrey{150, 146, 136, 255}, kGold{214, 196, 150, 255},
+    kGreen{132, 178, 104, 255}, kRed{196, 52, 40, 255}, kYellow{218, 190, 120, 255}, kBlue{160, 176, 188, 255};
+const Col kAccent = kGold, kBg{0, 0, 0, 185}, kRule{255, 255, 255, 70}, kSelect{255, 255, 255, 34};
 
-void Text(const std::string& s, float x, float y, float scale, Col c, bool centre = false) {
-    shv::SetTextScale(scale, scale);
-    shv::SetTextColor(c.r, c.g, c.b, c.a);
-    shv::SetTextCentre(centre);
-    shv::DisplayText(shv::VarString(s.c_str()), x, y);
+// Text goes through the UIDEBUG text natives because they can use the game's
+// fonts ($title = the heading font, $body1 = the menu font). `size` is the
+// font size; one line is about 0.00105 * size of screen height.
+void Text(std::string s, float x, float y, int size, Col c, bool heading = false) {
+    for (char& ch : s)
+        if (ch == '<' || ch == '>') ch = ' ';
+        else if (ch == '~') ch = '-';
+    std::string f = "<TEXTFORMAT RIGHTMARGIN='0'><P ALIGN='Left'><FONT FACE='";
+    f += heading ? "$title" : "$body1";
+    f += "' LETTERSPACING='0' SIZE='" + std::to_string(size) + "'>~s~" + s + "</FONT></P><TEXTFORMAT>";
+    shv::BgSetTextColor(c.r, c.g, c.b, c.a);
+    shv::BgDisplayText(shv::VarString(f.c_str()), x, y);
 }
 
 void Rect(float x, float y, float w, float h, Col c) { shv::DrawRect(x + w / 2, y + h / 2, w, h, c.r, c.g, c.b, c.a); }
+
+// A thin outline box, the way the game marks the selected menu row.
+void Outline(float x, float y, float w, float h, Col c) {
+    const float t = 0.0012f;
+    Rect(x, y, w, t, c);
+    Rect(x, y + h - t, w, t, c);
+    Rect(x, y, t * 0.5625f, h, c);   // 16:9, so vertical lines need less width
+    Rect(x + w - t * 0.5625f, y, t * 0.5625f, h, c);
+}
+std::string Clip(const std::string& s, size_t n) { return s.size() <= n ? s : s.substr(0, n - 1) + "."; }
 
 std::vector<std::string> Wrap(const std::string& s, size_t width) {
     std::vector<std::string> out;
@@ -365,8 +386,8 @@ struct Item {
     std::function<void()> enter, del;
 };
 
-enum Page { kMain, kCalibrate, kTeach, kSeats, kManual, kPages };
-const char* kPageNames[] = {"Main", "Calibrate", "Teach (showdown / flop)", "Seats", "Manual cards"};
+enum Page { kMain, kCalibrate, kTeach, kSeats, kManual, kAdvanced, kPages };
+const char* kPageNames[] = {"", "Calibrate", "Teach", "Seats", "Manual", "Advanced"};
 bool g_menuOpen = false;
 Page g_page = kMain;
 int g_sel[kPages] = {};
@@ -390,7 +411,7 @@ Item Action(const std::string& label, std::function<void()> fn, const std::strin
 Item Toggle(const std::string& label, bool* v) {
     Item it;
     it.label = label;
-    it.value = *v ? "ON" : "OFF";
+    it.value = *v ? "On" : "Off";
     it.enter = [v] { *v = !*v; SaveOptions(); };
     it.lr = [v](int) { *v = !*v; SaveOptions(); };
     return it;
@@ -399,7 +420,7 @@ Item Toggle(const std::string& label, bool* v) {
 Item CardItem(const std::string& label, int* card) {
     Item it;
     it.label = label;
-    it.value = IsCard(*card) ? CardName(*card) : "--  (press Right)";
+    it.value = IsCard(*card) ? CardName(*card) : "-";
     it.lr = [card](int d) {
         if (!IsCard(*card)) *card = d > 0 ? MakeCard(0, 3) : MakeCard(12, 3);
         else *card = MakeCard((Rank(*card) + d + 13) % 13, Suit(*card));
@@ -413,11 +434,11 @@ Item CardItem(const std::string& label, int* card) {
 }
 
 Item PageLink(const std::string& label, Page p) {
-    return Action(label + "  >", [p] { g_page = p; });
+    return Action(label, [p] { g_page = p; }, ">");
 }
 
 void AddWrapped(std::vector<Item>& items, const std::string& s, Col c = kGrey) {
-    for (auto& line : Wrap(s, 58)) items.push_back(Info(line, c));
+    for (auto& line : Wrap(s, 44)) items.push_back(Info(line, c));
 }
 
 void StartScanFromMenu() {
@@ -434,24 +455,31 @@ std::vector<Item> BuildPage(const Frame& f) {
     std::vector<Item> items;
     switch (g_page) {
     case kMain: {
-        items.push_back(Toggle("Peek overlay", &g_cfg.peek));
-        items.push_back(Toggle("Advisor overlay", &g_cfg.advisor));
-        items.push_back(Toggle("Auto-win (stack the deck)", &g_cfg.autoWin));
-        items.push_back(Toggle("Also give opponents trash", &g_cfg.nerf));
-        items.push_back(Action("Rig my hand NOW", [] { RigNow(ReadFrame()); }, "F9"));
+        items.push_back(Toggle("Show cards", &g_cfg.peek));
+        items.push_back(Toggle("Advice", &g_cfg.advisor));
+        items.push_back(Toggle("Auto-win", &g_cfg.autoWin));
+        items.push_back(Toggle("Weaken opponents", &g_cfg.nerf));
+        items.push_back(Action("Rig this hand", [] { RigNow(ReadFrame()); }, "F9"));
         Item opp;
-        opp.label = "Unknown opponents (advisor)";
-        opp.value = "< " + std::to_string(g_cfg.extraOpp) + " >";
+        opp.label = "Extra opponents";
+        opp.value = std::to_string(g_cfg.extraOpp);
         opp.lr = [](int d) { g_cfg.extraOpp = std::clamp(g_cfg.extraOpp + d, 0, 7); SaveOptions(); };
         items.push_back(opp);
-        items.push_back(PageLink("Calibrate", kCalibrate));
-        items.push_back(PageLink("Teach (showdown / flop)", kTeach));
-        items.push_back(PageLink("Seats", kSeats));
         items.push_back(PageLink("Manual cards", kManual));
-        items.push_back(Action("Close menu", [] { g_menuOpen = false; }));
+        items.push_back(PageLink("Advanced", kAdvanced));
+        items.push_back(Action("Close", [] { g_menuOpen = false; }));
         items.push_back(Info(""));
-        items.push_back(Info(f.locked ? "Calibrated - reading the table." : "Not calibrated yet.",
-                             f.locked ? kGreen : kYellow));
+        if (f.fromTable) items.push_back(Info("Reading table data", kGreen));
+        else if (f.locked) items.push_back(Info("Reading (calibrated)", kGreen));
+        else if (!g_tableProblem.empty()) items.push_back(Info(Clip(g_tableProblem, 44), kRed));
+        else items.push_back(Info("Not seated at a table"));
+        break;
+    }
+    case kAdvanced: {
+        AddWrapped(items, "Fallback tools for game builds where the table data can't be read.");
+        items.push_back(PageLink("Calibrate", kCalibrate));
+        items.push_back(PageLink("Teach", kTeach));
+        items.push_back(PageLink("Seats", kSeats));
         break;
     }
     case kCalibrate: {
@@ -564,98 +592,107 @@ void MenuInput(std::vector<Item>& items) {
     if (PressedAny(VK_DELETE, VK_DECIMAL) && it.del) it.del();
     if (PressedAny(VK_BACK, VK_NUMPAD0)) {
         if (g_page == kMain) g_menuOpen = false;
-        else g_page = kMain;
+        else g_page = (g_page == kCalibrate || g_page == kTeach || g_page == kSeats) ? kAdvanced : kMain;
     }
 }
 
+// Menu and HUD are drawn in the style of the game's own menus: black panel, heading
+// in the game's title font, a thin rule, and an outline box around the selected row.
+
+float LineH(int size) { return 0.00105f * float(size) + 0.003f; }
+
 void DrawMenu(const std::vector<Item>& items) {
-    const float x = 0.02f, y = 0.08f, w = 0.40f, lh = 0.026f;
-    const int maxRows = 26;
+    const float x = 0.02f, y = 0.07f, w = 0.22f, pad = 0.011f;
+    const int rowSize = 24;
+    const float lh = LineH(rowSize), valX = x + 0.145f, head = 0.052f;
+    const int maxRows = 20;
     int sel = g_sel[g_page];
     int first = 0;
     if (int(items.size()) > maxRows) first = std::clamp(sel - maxRows / 2, 0, int(items.size()) - maxRows);
     int rows = std::min(int(items.size()), maxRows);
-    Rect(x, y, w, 0.075f + rows * lh + 0.05f, {10, 10, 10, 200});
-    Rect(x, y, w, 0.045f, {120, 30, 25, 230});
-    Text("POKER ASSIST", x + 0.01f, y + 0.006f, 0.42f, kGold);
-    Text(kPageNames[g_page], x + w - 0.01f - 0.0062f * float(strlen(kPageNames[g_page])), y + 0.012f, 0.28f, kWhite);
-    float yy = y + 0.055f;
+    float h = head + 0.008f + rows * lh + 0.034f;
+
+    Rect(x, y, w, h, kBg);
+    Text(g_page == kMain ? "Poker Assist" : kPageNames[g_page], x + pad, y + 0.008f, 34, kWhite, true);
+    Rect(x + pad, y + head - 0.004f, w - 2 * pad, 0.0012f, kRule);
+
+    float yy = y + head + 0.004f;
     for (int i = first; i < first + rows; ++i) {
         const Item& it = items[size_t(i)];
-        if (i == sel && it.selectable) Rect(x + 0.004f, yy - 0.002f, w - 0.008f, lh, {200, 200, 200, 60});
-        Text(it.label, x + 0.012f, yy, 0.30f, it.color);
-        if (!it.value.empty()) Text(it.value, x + 0.215f, yy, 0.30f, i == sel ? kGold : kBlue);
+        bool on = i == sel && it.selectable;
+        if (on) {
+            Rect(x + pad * 0.5f, yy - 0.002f, w - pad, lh, kSelect);
+            Outline(x + pad * 0.5f, yy - 0.002f, w - pad, lh, {255, 255, 255, 190});
+        }
+        Text(it.selectable ? Clip(it.label, 24) : it.label, x + pad, yy, rowSize, on ? kWhite : it.color);
+        if (!it.value.empty()) Text(Clip(it.value, 14), valX, yy, rowSize, on ? kWhite : kGrey);
         yy += lh;
     }
-    yy += 0.006f;
-    Text("Up/Down move   Left/Right change   Enter select/suit", x + 0.012f, yy, 0.24f, kGrey);
-    Text("Del clear card   Backspace back   (numpad works too)", x + 0.012f, yy + 0.02f, 0.24f, kGrey);
+    Rect(x + pad, yy + 0.006f, w - 2 * pad, 0.0012f, kRule);
+    Text("Arrows / Enter / Backspace", x + pad, yy + 0.011f, 18, kGrey);
 }
 
-// ------------------------------------------------------------------ overlays
+// ------------------------------------------------------------------ overlay
+//
+// One small panel on the right, under the game's money and wanted display.
 
-struct Panel {
-    float x, y, w;
-    std::vector<std::pair<std::string, Col>> lines;
-    std::vector<float> scales;
-    void Add(const std::string& s, Col c = kWhite, float scale = 0.30f) { lines.push_back({s, c}); scales.push_back(scale); }
-    float Draw(const char* title) {
-        float h = 0.04f;
-        for (float s : scales) h += 0.085f * s;
-        Rect(x, y, w, h + 0.01f, {10, 10, 10, 175});
-        Text(title, x + 0.008f, y + 0.005f, 0.34f, kGold);
-        float yy = y + 0.035f;
-        for (size_t i = 0; i < lines.size(); ++i) {
-            Text(lines[i].first, x + 0.008f, yy, scales[i], lines[i].second);
-            yy += 0.085f * scales[i];
+struct Hud {
+    struct Row { std::string label, value; Col col; int size; bool rule; };
+    std::string title = "Poker";
+    std::vector<Row> rows;
+    void Add(const std::string& label, const std::string& value, Col c = kWhite, int size = 22) {
+        rows.push_back({label, value, c, size, false});
+    }
+    void Rule() { rows.push_back({"", "", kGrey, 0, true}); }
+    void Draw() {
+        const float x = 0.785f, y = 0.235f, w = 0.195f, pad = 0.010f, head = 0.044f, valX = x + 0.062f;
+        float h = head + 0.010f;
+        for (auto& r : rows) h += r.rule ? 0.010f : LineH(r.size);
+        Rect(x, y, w, h, kBg);
+        Text(title, x + pad, y + 0.007f, 28, kWhite, true);
+        Rect(x + pad, y + head - 0.004f, w - 2 * pad, 0.0012f, kRule);
+        float yy = y + head + 0.002f;
+        for (auto& r : rows) {
+            if (r.rule) {
+                Rect(x + pad, yy + 0.004f, w - 2 * pad, 0.0012f, kRule);
+                yy += 0.010f;
+                continue;
+            }
+            float ty = yy + (r.size > 22 ? 0.0f : 0.001f);
+            if (!r.label.empty()) Text(r.label, x + pad, yy + 0.002f, 20, kGrey);
+            Text(Clip(r.value, r.size > 22 ? 18 : 24), r.label.empty() ? x + pad : valX, ty, r.size, r.col);
+            yy += LineH(r.size);
         }
-        return y + h + 0.02f;
     }
 };
 
-float DrawPeek(const Frame& f, float y) {
-    Panel p{0.70f, y, 0.28f, {}, {}};
-    if (!f.locked) {
-        if (!g_tableProblem.empty()) p.Add("Poker table: " + g_tableProblem, kRed, 0.26f);
-        else p.Add("Not at a poker table", kGrey);
-        return p.Draw("PEEK");
-    }
-    if (!IsCard(f.mine[0])) {
-        p.Add("Waiting for a deal...", kGrey);
-        return p.Draw("PEEK");
-    }
-    p.Add("You:  " + CardStr(f.mine[0]) + " " + CardStr(f.mine[1]) + "   " + DescribeHand(f.mine, f.board), kGreen);
-    if (f.boardLocated) p.Add("Board: " + (f.board.empty() ? std::string("(none yet)") : CardsStr(f.board)));
-    else p.Add("Board: not located (Teach > flop)", kGrey, 0.26f);
+std::string Pair(const int c[2]) { return CardStr(c[0]) + " " + CardStr(c[1]); }
+
+void PeekRows(Hud& hud, const Frame& f) {
+    hud.Add("You", Pair(f.mine) + "   " + DescribeHand(f.mine, f.board));
+    if (f.boardLocated) hud.Add("Board", f.board.empty() ? std::string("-") : CardsStr(f.board));
+    else hud.Add("Board", "not located", kGrey);
     if (f.finalBoard.size() == 5 && f.board.size() < 5) {
         std::vector<int> next(f.finalBoard.begin() + std::ptrdiff_t(f.board.size()), f.finalBoard.end());
-        p.Add("Coming next: " + CardsStr(next), kBlue, 0.26f);
+        hud.Add("Next", CardsStr(next), kBlue);
     }
-    if (f.seats.empty() && !f.fromTable) {
-        p.Add("Opponents: not found yet", kYellow);
-        p.Add("Play 1-2 more hands, or teach one at a showdown", kGrey, 0.24f);
-    }
+    if (f.seats.empty() && !f.fromTable) hud.Add("Seats", "not found yet", kGrey);
     for (auto& s : f.seats) {
         bool folded = g_folded.count(s.offset) > 0;
-        char lbl[32];
+        char lbl[24];
         if (f.fromTable) snprintf(lbl, sizeof lbl, "Seat %lld", (long long)s.offset + 1);
         else snprintf(lbl, sizeof lbl, "@%+lld", (long long)s.offset);
-        std::string line = std::string(lbl) + ":  " + CardStr(s.cards[0]) + " " + CardStr(s.cards[1]) + "   " +
-                           DescribeHand(s.cards, f.board);
-        if (folded) line += "  (folded)";
-        p.Add(line, folded ? kGrey : kWhite);
+        hud.Add(lbl, Pair(s.cards) + "   " + (folded ? std::string("folded") : DescribeHand(s.cards, f.board)),
+                folded ? kGrey : kWhite);
     }
-    return p.Draw("PEEK");
 }
 
-float DrawAdvisor(const Frame& f, float y) {
-    Panel p{0.70f, y, 0.28f, {}, {}};
+void AdvisorRows(Hud& hud, const Frame& f) {
     const Advice& a = g_advice;
     if (!a.valid) {
-        p.Add(g_manual || !f.locked ? "Enter your cards in Manual cards" : "Waiting for your cards...", kGrey);
-        return p.Draw("ADVISOR");
+        hud.Add("Advice", g_manual || !f.locked ? "enter cards (Manual)" : "waiting for cards", kGrey);
+        return;
     }
-    p.Add("Hand: " + a.handName);
     // Poker script: the rest of the board is already decided, so say how the hand ends.
     if (f.fromTable && !g_manual && f.finalBoard.size() == 5 && IsCard(f.mine[0]) && IsCard(f.mine[1])) {
         auto score = [&](const int h[2]) {
@@ -669,46 +706,124 @@ float DrawAdvisor(const Frame& f, float y) {
         for (auto& s : f.seats) {
             if (g_folded.count(s.offset)) continue;
             uint32_t o = score(s.cards);
-            if (o > me && beatenBy.empty()) beatenBy = "Seat " + std::to_string(s.offset + 1) + " (" + DescribeScore(o) + ")";
+            if (o > me && beatenBy.empty()) beatenBy = "Seat " + std::to_string(s.offset + 1) + ", " + DescribeScore(o);
             if (o == me) tie = true;
         }
         if (!beatenBy.empty()) {
-            p.Add("FOLD - you lose at showdown", kRed, 0.40f);
-            p.Add("You'd lose to " + beatenBy, kGrey, 0.26f);
-            p.Add(g_cfg.autoWin ? "(auto-win will try to fix this)" : "Or press F9 to rig the board", kGrey, 0.24f);
+            hud.Add("Play", "Fold", kRed, 28);
+            hud.Add("Loses to", beatenBy, kGrey);
         } else if (tie) {
-            p.Add("CALL - you split the pot", kYellow, 0.40f);
+            hud.Add("Play", "Call  (split pot)", kYellow, 28);
         } else {
-            p.Add("RAISE - you WIN at showdown", kGreen, 0.40f);
-            p.Add("Final hand: " + DescribeScore(me) + ". Bet big, don't fold.", kGrey, 0.26f);
+            hud.Add("Play", "Raise", kGreen, 28);
+            hud.Add("Wins with", DescribeScore(me), kGrey);
         }
-        if (g_cfg.autoWin) p.Add(g_riggedThisHand ? "Auto-win: done this hand" : "Auto-win: on", kGreen, 0.26f);
-        return p.Draw("ADVISOR");
+    } else {
+        Col c = kYellow;
+        if (a.action.rfind("FOLD", 0) == 0) c = kRed;
+        else if (a.action.rfind("RAISE", 0) == 0 || a.action.rfind("ALL IN", 0) == 0) c = kGreen;
+        char buf[48];
+        snprintf(buf, sizeof buf, "%.0f%%%s", a.equity * 100.0, a.exact ? "  exact" : "");
+        hud.Add("Play", a.action, c, 28);
+        hud.Add("Hand", a.handName);
+        hud.Add("Equity", buf);
+        if (!a.outsLabel.empty() && !a.outs.empty()) {
+            std::string outs = std::to_string(a.outs.size()) + ":";
+            for (size_t i = 0; i < a.outs.size() && i < 6; ++i) outs += " " + CardStr(a.outs[i]);
+            hud.Add("Outs", outs, kBlue);
+        }
     }
-    char buf[160];
-    snprintf(buf, sizeof buf, "Win chance %.0f%%%s  vs %d known + %d unknown", a.equity * 100.0,
-             a.exact ? " (exact)" : "", a.knownOpponents, a.unknownOpponents);
-    p.Add(buf);
-    Col c = kYellow;
-    if (a.action.rfind("FOLD", 0) == 0) c = kRed;
-    else if (a.action.rfind("RAISE", 0) == 0 || a.action.rfind("ALL IN", 0) == 0) c = kGreen;
-    p.Add(a.action, c, 0.40f);
-    if (!a.detail.empty()) p.Add(a.detail, kGrey, 0.24f);
-    if (!a.outsLabel.empty()) {
-        std::string outs;
-        for (size_t i = 0; i < a.outs.size() && i < 14; ++i) outs += CardStr(a.outs[i]) + " ";
-        if (a.outs.size() > 14) outs += "...";
-        p.Add(a.outsLabel + " (" + std::to_string(a.outs.size()) + "):", kBlue, 0.26f);
-        if (!outs.empty()) p.Add(outs, kWhite, 0.26f);
-    }
-    if (a.knownOpponents == 0 && a.unknownOpponents <= 1 && g_cfg.extraOpp == 0)
-        p.Add("Tip: set 'Unknown opponents' in the menu", kGrey, 0.24f);
     if (g_cfg.autoWin) {
-        if (!f.locked) p.Add("Auto-win: needs calibration", kYellow, 0.26f);
-        else if (!f.boardLocated) p.Add("Auto-win: needs the board (Teach > flop)", kYellow, 0.26f);
-        else p.Add(g_riggedThisHand ? "Auto-win: rigged this hand" : "Auto-win: armed for the river", kGreen, 0.26f);
+        if (!f.locked) hud.Add("Auto-win", "no table data", kYellow);
+        else if (!f.boardLocated) hud.Add("Auto-win", "board not located", kYellow);
+        else hud.Add("Auto-win", g_riggedThisHand ? "done" : "armed", kGreen);
     }
-    return p.Draw("ADVISOR");
+}
+
+void DrawHud(const Frame& f) {
+    if (!g_cfg.peek && !g_cfg.advisor) return;
+    Hud hud;
+    if (!f.locked) {
+        if (!g_tableProblem.empty()) hud.Add("Table", g_tableProblem, kRed);
+        else if (g_manual && g_cfg.advisor) AdvisorRows(hud, f);
+        else hud.Add("Table", "not seated", kGrey);
+    } else if (!IsCard(f.mine[0])) {
+        hud.Add("Table", "waiting for the deal", kGrey);
+    } else {
+        if (g_cfg.peek) PeekRows(hud, f);
+        if (g_cfg.peek && g_cfg.advisor) hud.Rule();
+        if (g_cfg.advisor) AdvisorRows(hud, f);
+    }
+    hud.Draw();
+}
+
+// ------------------------------------------------------------------ blackjack
+
+std::string PlayName(const bj::Plan& p) {
+    if (p.hits == 0) return "Stand";
+    if (p.dbl) return "Double";
+    return p.hits == 1 ? "Hit" : "Hit " + std::to_string(p.hits) + " times";
+}
+
+void DrawBlackjack(const bj::Snapshot& s) {
+    if (!g_cfg.peek && !g_cfg.advisor) return;
+    Hud hud;
+    hud.title = "Blackjack";
+    if (!s.layoutOk) {
+        hud.Add("Table", s.problem, kRed);
+        hud.Draw();
+        return;
+    }
+    if (s.dealer.size() < 2) {
+        hud.Add("Table", "waiting for the deal", kGrey);
+        hud.Draw();
+        return;
+    }
+    if (g_cfg.peek) {
+        hud.Add("Dealer", bj::Describe(s.dealer));
+        if (s.dealer.size() == 2) hud.Add("Hidden", CardStr(s.dealer[0]), kGold);
+        if (s.mySeat >= 0 && s.mySeat < bj::kSeatCount)
+            for (size_t h = 0; h < s.seats[s.mySeat].hands.size(); ++h)
+                hud.Add(h ? "Split" : "You", bj::Describe(s.seats[s.mySeat].hands[h]));
+        std::vector<int> next(s.upcoming.begin(), s.upcoming.begin() + std::ptrdiff_t(std::min<size_t>(4, s.upcoming.size())));
+        if (!next.empty()) hud.Add("Next", CardsStr(next), kBlue);
+    }
+    if (g_cfg.advisor) {
+        if (g_cfg.peek) hud.Rule();
+        bj::Plan p = bj::BestPlay(s);
+        if (!s.myTurn) {
+            hud.Add("Play", "wait for your turn", kGrey);
+        } else if (p.valid) {
+            Col c = p.outcome > 0 ? kGreen : p.outcome == 0 ? kYellow : kRed;
+            hud.Add("Play", PlayName(p), c, 28);
+            std::string res = "you " + std::to_string(p.mine) + ", dealer " +
+                              (p.dealer > 21 ? std::string("busts") : std::to_string(p.dealer));
+            hud.Add(p.outcome > 0 ? "Wins" : p.outcome == 0 ? "Push" : "Loses", res, kGrey);
+            if (!p.exact) hud.Add("", "guess: others still to play", kGrey, 20);
+        }
+        if (g_cfg.autoWin) hud.Add("Auto-win", "on", kGreen);
+    }
+    hud.Draw();
+}
+
+void RigBlackjack(uint64_t* stack, uint32_t slots, bool quietIfWinning) {
+    std::string note;
+    bool ok = bj::RigStack(stack, slots, GetTickCount64(), 4000, note);
+    if (quietIfWinning && note.rfind("already", 0) == 0) return;
+    Toast(ok ? "Blackjack: " + note : "Can't rig: " + note);
+}
+
+void DrawToast() {
+    if (GetTickCount() >= g_toastUntil) return;
+    auto lines = Wrap(g_toast, 64);
+    size_t longest = 0;
+    for (auto& l : lines) longest = std::max(longest, l.size());
+    const float lh = LineH(22);
+    float w = std::min(0.42f, 0.026f + 0.0056f * float(longest));
+    float h = 0.014f + lh * float(lines.size());
+    float x = 0.5f - w / 2, y = 0.03f;
+    Rect(x, y, w, h, kBg);
+    for (size_t i = 0; i < lines.size(); ++i) Text(lines[i], x + 0.012f, y + 0.006f + lh * float(i), 22, kWhite);
 }
 
 // ------------------------------------------------------------------ remote control
@@ -860,27 +975,48 @@ void Tick() {
 
     if (Pressed(g_cfg.menuKey)) g_menuOpen = !g_menuOpen;
     if (Pressed(g_cfg.scanKey)) StartScanFromMenu();
-    if (Pressed(g_cfg.rigKey)) { RigNow(f); f = ReadFrame(); }
+    // Blackjack: when bjack_sp is running it gets the panel and F9 instead of poker.
+    static const uint32_t bjHash = ptable::Joaat("bjack_sp");
+    uint32_t bjSlots = 0;
+    std::string bjError;
+    uint64_t* bjStack = ptable::FindScriptStack(bjHash, bjSlots, bjError);
+    bj::Snapshot bjSnap;
+    if (bjStack) {
+        bjSnap = bj::ReadStack(bjStack, bjSlots);
+        // Auto-win: once per hand you play, right when your turn starts.
+        static std::string lastRigKey;
+        if (g_cfg.autoWin && bjSnap.myTurn) {
+            std::string key = CardsStr(bjSnap.dealer) + "|" + std::to_string(bjSnap.myHand) + "|" +
+                              CardsStr(bjSnap.seats[bjSnap.mySeat].hands[size_t(bjSnap.myHand)]);
+            if (key != lastRigKey) {
+                lastRigKey = key;
+                RigBlackjack(bjStack, bjSlots, true);
+                bjSnap = bj::ReadStack(bjStack, bjSlots);
+                lastRigKey = CardsStr(bjSnap.dealer) + "|" + std::to_string(bjSnap.myHand) + "|" +
+                             CardsStr(bjSnap.seats[bjSnap.mySeat].hands[size_t(bjSnap.myHand)]);
+            }
+        }
+    }
+
+    if (Pressed(g_cfg.rigKey)) {
+        if (bjStack) { RigBlackjack(bjStack, bjSlots, false); bjSnap = bj::ReadStack(bjStack, bjSlots); }
+        else { RigNow(f); f = ReadFrame(); }
+    }
 
     PollCommands();
     f = ReadFrame();
     UpdateAdvice(f);
     WriteState(f);
 
-    float y = 0.05f;
-    if (g_cfg.peek) y = DrawPeek(f, y);
-    if (g_cfg.advisor) DrawAdvisor(f, y);
+    if (bjStack) DrawBlackjack(bjSnap);
+    else DrawHud(f);
 
     if (g_menuOpen) {
         std::vector<Item> items = BuildPage(f);
         MenuInput(items);
         if (g_menuOpen) DrawMenu(BuildPage(f));
     }
-    if (GetTickCount() < g_toastUntil) {
-        auto lines = Wrap(g_toast, 80);
-        Rect(0.25f, 0.015f, 0.5f, 0.012f + 0.026f * float(lines.size()), {10, 10, 10, 210});
-        for (size_t i = 0; i < lines.size(); ++i) Text(lines[i], 0.5f, 0.018f + 0.026f * float(i), 0.32f, kGold, true);
-    }
+    DrawToast();
 }
 
 void ScriptMain() {

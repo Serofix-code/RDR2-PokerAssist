@@ -13,11 +13,11 @@ if not exist build mkdir build
 set FLAGS=/nologo /std:c++17 /O2 /EHsc /W3 /MT /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Fobuild\ /Fdbuild\
 
 echo === tests
-cl %FLAGS% tests\tests.cpp src\cards.cpp src\scanner.cpp src\pokertable.cpp /Fe:build\tests.exe /link /nologo || exit /b 1
+cl %FLAGS% tests\tests.cpp src\cards.cpp src\scanner.cpp src\pokertable.cpp src\blackjack.cpp /Fe:build\tests.exe /link /nologo || exit /b 1
 build\tests.exe || exit /b 1
 
 echo === mod
-cl %FLAGS% /LD src\main.cpp src\cards.cpp src\scanner.cpp src\pokertable.cpp /Fe:build\PokerAssist.asi /link /nologo user32.lib || exit /b 1
+cl %FLAGS% /LD src\main.cpp src\cards.cpp src\scanner.cpp src\pokertable.cpp src\blackjack.cpp /Fe:build\PokerAssist.asi /link /nologo user32.lib || exit /b 1
 copy /y PokerAssist.ini build\PokerAssist.ini >nul
 echo.
 echo Built build\PokerAssist.asi  - copy it and PokerAssist.ini next to RDR2.exe

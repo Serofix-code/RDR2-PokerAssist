@@ -3,6 +3,7 @@
 #include "../src/cards.h"
 #include "../src/scanner.h"
 #include "../src/pokertable.h"
+#include "../src/blackjack.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -291,6 +292,100 @@ static void TestSeatGuessNeedsEvidence() {
 }
 
 // Fake poker_sp stack laid out like build 1491.50.
+// Fake bjack_sp stack: dealer + seat 0 (finished) + you at seat 1, dealt from `deck` in order.
+struct FakeBj {
+    std::vector<uint64_t> st = std::vector<uint64_t>(bj::kDeckCount + 8, 0);
+    void Set(uint32_t slot, int v) { st[slot] = uint64_t(uint32_t(v)); }
+    void Card(uint32_t slot, int c) {
+        int64_t r, s; ptable::ToGame(c, r, s);
+        Set(slot, int(r)); Set(slot + 1, int(s));
+    }
+    void Hand(uint32_t h, const std::vector<int>& cards) {
+        Set(h, 11);
+        for (int i = 0; i < 11; ++i) { Set(h + 1 + 2u * i, -1); Set(h + 2 + 2u * i, -1); }
+        for (size_t i = 0; i < cards.size(); ++i) Card(h + 1 + 2u * uint32_t(i), cards[i]);
+        Set(h + bj::kHandCount, int(cards.size()));
+    }
+    FakeBj(const std::vector<int>& deck, const std::vector<int>& dealer, const std::vector<int>& seat0,
+           const std::vector<int>& mine) {
+        using namespace bj;
+        Set(kSeatsSize, kSeatCount); Set(kDeck, 52); Set(kDeckCount, 52); Set(kMySeat, 1);
+        for (int i = 0; i < 52; ++i) Card(kDeckCards + 2u * uint32_t(i), deck[size_t(i)]);
+        Set(kDeckCursor, int(dealer.size() + seat0.size() + mine.size()));
+        Hand(kDealer, dealer);
+        for (int s = 0; s < kSeatCount; ++s) {
+            uint32_t b = kSeats + kSeatStride * uint32_t(s);
+            Set(b + kSeatOccupied, s < 2 ? s : -1);
+            if (s >= 2) continue;
+            Set(b + kSeatBankroll, 1000);
+            Set(b + kSeatBets - 1, 2); Set(b + kSeatBets, 100);
+            Set(b + kSeatHands - 1, 2);
+            Set(b + kSeatHandCount, 1);
+            Set(b + kSeatCurrent, s == 0 ? 1 : 0);   // seat 0 is done, you are playing hand 0
+            Hand(b + kSeatHands, s == 0 ? seat0 : mine);
+        }
+    }
+};
+
+static std::vector<int> Cards(const char* s) {
+    std::vector<int> out;
+    for (const char* p = s; *p; p += (p[2] ? 3 : 2)) out.push_back(ParseCard(std::string(p, 2)));
+    return out;
+}
+
+static void TestBlackjack() {
+    using namespace bj;
+    CHECK(Score(Cards("Ah 6d")).value == 17 && Score(Cards("Ah 6d")).soft);
+    CHECK(Score(Cards("Ah Ad 9c")).value == 21);
+    CHECK(Score(Cards("Kh Qd 5c")).value == 25);
+    CHECK(Score(Cards("Kh 7d")).value == 17 && !Score(Cards("Kh 7d")).soft);
+
+    // Dealer Td (hole) 7h = 17. You Tc 6s = 16. Next card 5d: hit to 21 and win, as a double.
+    auto build = [](const std::vector<int>& front) {
+        std::vector<int> deck = front;
+        for (int c = 0; c < 52; ++c)
+            if (std::find(deck.begin(), deck.end(), c) == deck.end()) deck.push_back(c);
+        return deck;
+    };
+    {
+        auto dealer = Cards("Td 7h"), seat0 = Cards("9c 9h"), mine = Cards("Tc 6s");
+        std::vector<int> front = dealer;
+        front.insert(front.end(), seat0.begin(), seat0.end());
+        front.insert(front.end(), mine.begin(), mine.end());
+        front.push_back(ParseCard("5d"));
+        FakeBj f(build(front), dealer, seat0, mine);
+        Snapshot s = ReadStack(f.st.data(), uint32_t(f.st.size()));
+        CHECK(s.layoutOk && s.myTurn && s.myHand == 0 && s.mySeat == 1);
+        CHECK(s.dealer.size() == 2 && CardStr(s.dealer[0]) == "Td");
+        CHECK(s.upcoming.size() == 52 - 6 && CardStr(s.upcoming[0]) == "5d");
+        Plan p = BestPlay(s);
+        CHECK(p.valid && p.outcome == 1 && p.hits == 1 && p.dbl && p.mine == 21 && p.dealer == 17 && p.exact);
+    }
+    // Rigging: random deals, after F9 your best play must win and the deck must stay complete.
+    int rigged = 0;
+    for (int round = 0; round < 30; ++round) {
+        std::vector<int> deck(52);
+        for (int i = 0; i < 52; ++i) deck[size_t(i)] = i;
+        std::mt19937 rng(777u + unsigned(round));
+        std::shuffle(deck.begin(), deck.end(), rng);
+        std::vector<int> dealer{deck[0], deck[1]}, seat0{deck[2], deck[3]}, mine{deck[4], deck[5]};
+        FakeBj f(deck, dealer, seat0, mine);
+        std::string note;
+        bool ok = RigStack(f.st.data(), uint32_t(f.st.size()), 99u + uint64_t(round), 3000, note);
+        Snapshot s = ReadStack(f.st.data(), uint32_t(f.st.size()));
+        std::vector<int> all = s.upcoming;
+        all.insert(all.end(), deck.begin(), deck.begin() + 6);
+        std::sort(all.begin(), all.end());
+        CHECK(all.size() == 52 && std::unique(all.begin(), all.end()) == all.end());
+        if (ok) {
+            ++rigged;
+            CHECK(BestPlay(s).outcome == 1);
+        }
+    }
+    printf("  blackjack rig worked in %d/30 random deals\n", rigged);
+    CHECK(rigged >= 27);
+}
+
 static void TestPokerTable() {
     using namespace ptable;
     CHECK(Joaat("poker_sp") == Joaat("POKER_SP"));
@@ -382,6 +477,8 @@ static void TestPokerTable() {
 
 int main() {
     TestPokerTable();
+    printf("blackjack\n");
+    TestBlackjack();
     TestEvaluator();
     TestAdvisor();
     TestEncodings();

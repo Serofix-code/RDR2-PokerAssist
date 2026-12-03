@@ -70,4 +70,7 @@ bool RigStack(uint64_t* stack, uint32_t slots, uint64_t seed, int tries, std::st
 // `slots` gets the stack size. Logs through `log` once if the lookup fails.
 uint64_t* FindPokerStack(uint32_t& slots, std::string& error);
 
+// Same for any script, by joaat(name) (blackjack uses "bjack_sp").
+uint64_t* FindScriptStack(uint32_t hash, uint32_t& slots, std::string& error);
+
 } // namespace ptable
