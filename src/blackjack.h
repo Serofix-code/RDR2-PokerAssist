@@ -62,7 +62,8 @@ struct Snapshot {
     std::vector<int> upcoming;   // undealt deck, next card first
     int cursor = -1;
     bool myTurn = false;         // one of your hands is being played now
-    int myHand = -1;             // which one
+    int myHand = -1;             // which one; before your turn, the hand you'll play first
+    bool myDone = false;         // all your hands have been played
 };
 
 struct Total { int value = 0; bool soft = false; };

@@ -76,6 +76,10 @@ Snapshot ReadStack(const uint64_t* st, uint32_t slots) {
         if (me.occupied && me.current >= 0 && me.current < int(me.hands.size()) && me.hands[size_t(me.current)].size() >= 2) {
             s.myTurn = true;
             s.myHand = me.current;
+        } else if (me.occupied && me.current < 0 && !me.hands.empty() && me.hands[0].size() >= 2) {
+            s.myHand = 0;   // dealt in, players ahead of you still to go
+        } else if (me.occupied && !me.hands.empty() && me.current >= int(me.hands.size())) {
+            s.myDone = true;
         }
     }
     return s;
@@ -92,6 +96,19 @@ static Plan Simulate(const Snapshot& s, int hits) {
     const Seat& me = s.seats[s.mySeat];
     std::vector<int> mine = me.hands[size_t(s.myHand)];
     size_t pos = 0;
+    if (!s.myTurn) {
+        // Not your turn yet: the seats ahead of you draw first (guessed as "hit below 17").
+        for (int i = 0; i < s.mySeat; ++i) {
+            const Seat& o = s.seats[i];
+            if (!o.occupied || o.hands.empty() || o.current >= int(o.hands.size())) continue;
+            for (size_t h = size_t(std::max(o.current, 0)); h < o.hands.size(); ++h) {
+                std::vector<int> other = o.hands[h];
+                if (other.size() < 2) continue;
+                DrawTo17(other, s.upcoming, pos);
+                p.exact = false;
+            }
+        }
+    }
     for (int i = 0; i < hits; ++i) {
         if (pos >= s.upcoming.size()) return p;
         mine.push_back(s.upcoming[pos++]);
@@ -127,7 +144,7 @@ static Plan Simulate(const Snapshot& s, int hits) {
 
 Plan BestPlay(const Snapshot& s) {
     Plan best;
-    if (!s.myTurn) return best;
+    if (s.myHand < 0) return best;
     for (int k = 0; k <= 6; ++k) {
         Plan p = Simulate(s, k);
         if (!p.valid) break;

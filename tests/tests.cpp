@@ -361,6 +361,27 @@ static void TestBlackjack() {
         Plan p = BestPlay(s);
         CHECK(p.valid && p.outcome == 1 && p.hits == 1 && p.dbl && p.mine == 21 && p.dealer == 17 && p.exact);
     }
+    // Before your turn: seat 0 (9c 4h = 13) still has to play and is guessed to draw 4d,
+    // so the plan for you is the card after that (5d): double to 21.
+    {
+        auto dealer = Cards("Td 7h"), seat0 = Cards("9c 4h"), mine = Cards("Tc 6s");
+        std::vector<int> front = dealer;
+        front.insert(front.end(), seat0.begin(), seat0.end());
+        front.insert(front.end(), mine.begin(), mine.end());
+        front.push_back(ParseCard("4d"));
+        front.push_back(ParseCard("5d"));
+        FakeBj f(build(front), dealer, seat0, mine);
+        f.Set(kSeats + kSeatCurrent, 0);                  // seat 0 is playing
+        f.Set(kSeats + kSeatStride + kSeatCurrent, -1);   // you're waiting
+        Snapshot s = ReadStack(f.st.data(), uint32_t(f.st.size()));
+        CHECK(s.layoutOk && !s.myTurn && s.myHand == 0 && !s.myDone);
+        Plan p = BestPlay(s);
+        CHECK(p.valid && p.outcome == 1 && p.hits == 1 && p.mine == 21 && p.dealer == 17 && !p.exact);
+        std::string note;
+        CHECK(!RigStack(f.st.data(), uint32_t(f.st.size()), 1, 100, note));   // no rigging before your turn
+        f.Set(kSeats + kSeatStride + kSeatCurrent, 1);    // your hand is done
+        CHECK(ReadStack(f.st.data(), uint32_t(f.st.size())).myDone);
+    }
     // Rigging: random deals, after F9 your best play must win and the deck must stay complete.
     int rigged = 0;
     for (int round = 0; round < 30; ++round) {

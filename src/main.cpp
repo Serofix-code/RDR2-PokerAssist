@@ -630,6 +630,7 @@ void DrawMenu(const std::vector<Item>& items) {
     }
     Rect(x + pad, yy + 0.006f, w - 2 * pad, 0.0012f, kRule);
     Text("Arrows / Enter / Backspace", x + pad, yy + 0.011f, 18, kGrey);
+    Text("Serofix", x + w - pad - 0.027f, yy + 0.011f, 18, {150, 146, 136, 120});
 }
 
 // ------------------------------------------------------------------ overlay
@@ -780,8 +781,12 @@ void DrawBlackjack(const bj::Snapshot& s) {
         return;
     }
     if (g_cfg.peek) {
-        hud.Add("Dealer", bj::Describe(s.dealer));
-        if (s.dealer.size() == 2) hud.Add("Hidden", CardStr(s.dealer[0]), kGold);
+        if (s.dealer.size() == 2) {   // hole card still face down
+            hud.Add("Dealer", CardStr(s.dealer[1]));
+            hud.Add("Hidden", CardStr(s.dealer[0]) + "  (" + std::to_string(bj::Score(s.dealer).value) + ")", kGold);
+        } else {
+            hud.Add("Dealer", bj::Describe(s.dealer));
+        }
         if (s.mySeat >= 0 && s.mySeat < bj::kSeatCount)
             for (size_t h = 0; h < s.seats[s.mySeat].hands.size(); ++h)
                 hud.Add(h ? "Split" : "You", bj::Describe(s.seats[s.mySeat].hands[h]));
@@ -791,15 +796,17 @@ void DrawBlackjack(const bj::Snapshot& s) {
     if (g_cfg.advisor) {
         if (g_cfg.peek) hud.Rule();
         bj::Plan p = bj::BestPlay(s);
-        if (!s.myTurn) {
-            hud.Add("Play", "wait for your turn", kGrey);
-        } else if (p.valid) {
+        if (p.valid) {
+            // Before your turn it's a plan: the players ahead of you may still change the cards you get.
             Col c = p.outcome > 0 ? kGreen : p.outcome == 0 ? kYellow : kRed;
-            hud.Add("Play", PlayName(p), c, 28);
+            hud.Add(s.myTurn ? "Play" : "Plan", PlayName(p), c, 28);
             std::string res = "you " + std::to_string(p.mine) + ", dealer " +
                               (p.dealer > 21 ? std::string("busts") : std::to_string(p.dealer));
-            hud.Add(p.outcome > 0 ? "Wins" : p.outcome == 0 ? "Push" : "Loses", res, kGrey);
-            if (!p.exact) hud.Add("", "guess: others still to play", kGrey, 20);
+            std::string label = p.outcome > 0 ? "Wins" : p.outcome == 0 ? "Push" : "Loses";
+            if (!p.exact) label += "?";
+            hud.Add(label, res, kGrey);
+        } else {
+            hud.Add("Play", s.myDone ? "hand finished" : "wait for your turn", kGrey);
         }
         if (g_cfg.autoWin) hud.Add("Auto-win", "on", kGreen);
     }
