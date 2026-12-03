@@ -224,6 +224,7 @@ struct Frame {
     bool fromTable = false;             // read straight from the poker script (no calibration)
     std::vector<int> finalBoard;        // predicted full board (poker script only)
     int cursor = -1;
+    int seatRow[6] = {0, 0, 0, 0, 0, 0};  // poker script: row in the game's player list (1 = just above you)
 };
 
 std::string g_tableProblem;             // why the poker script couldn't be used, if it's running
@@ -264,6 +265,16 @@ Frame ReadFrame() {
             f.board = s.board;
             f.finalBoard = s.finalBoard;
             f.cursor = s.cursor;
+            // The game lists players bottom-up at the lower left: you, then the seats
+            // counting down from yours (wrapping), skipping empty seats.
+            if (s.mySeat >= 0 && s.mySeat < 6) {
+                int row = 1;
+                for (int k = 1; k < 6; ++k) {
+                    int seat = (s.mySeat - k + 6) % 6;
+                    for (auto& o : s.opponents)
+                        if (o.seat == seat) { f.seatRow[seat] = row++; break; }
+                }
+            }
             for (auto& o : s.opponents) {
                 if (!IsCard(o.cards[0]) || !IsCard(o.cards[1])) continue;
                 scan::Seat x;
@@ -679,6 +690,7 @@ void PeekRows(Hud& hud, const Frame& f) {
     }
     if (f.seats.empty() && !f.fromTable) hud.Add("Seats", "not found yet", kGrey);
     for (auto& s : f.seats) {
+        if (f.fromTable) break;   // shown next to each player's name instead (DrawSeatCards)
         bool folded = g_folded.count(s.offset) > 0;
         char lbl[24];
         if (f.fromTable) snprintf(lbl, sizeof lbl, "Seat %lld", (long long)s.offset + 1);
@@ -707,7 +719,7 @@ void AdvisorRows(Hud& hud, const Frame& f) {
         for (auto& s : f.seats) {
             if (g_folded.count(s.offset)) continue;
             uint32_t o = score(s.cards);
-            if (o > me && beatenBy.empty()) beatenBy = "Seat " + std::to_string(s.offset + 1) + ", " + DescribeScore(o);
+            if (o > me && beatenBy.empty()) beatenBy = DescribeScore(o);
             if (o == me) tie = true;
         }
         if (!beatenBy.empty()) {
@@ -764,6 +776,93 @@ std::string PlayName(const bj::Plan& p) {
     if (p.hits == 0) return "Stand";
     if (p.dbl) return "Double";
     return p.hits == 1 ? "Hit" : "Hit " + std::to_string(p.hits) + " times";
+}
+
+// ------------------------------------------------------------------ cards by the players' names
+//
+// At a poker table the game lists every player (portrait, name, chips) bottom-up at the
+// lower left. Each opponent's hole cards are drawn right next to their own entry, using
+// the game's card pictures. Row positions measured by PokerCheat (Evasion3356).
+
+bool RenderSize(int& w, int& h) {
+    static HWND wnd = nullptr;
+    static int cw = 0, ch = 0;
+    static ULONGLONG next = 0;
+    ULONGLONG now = GetTickCount64();
+    if (now >= next || cw <= 0) {
+        next = now + (cw > 0 ? 1000 : 250);
+        if (!wnd || !IsWindow(wnd)) {
+            wnd = nullptr;
+            EnumWindows([](HWND hw, LPARAM lp) -> BOOL {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(hw, &pid);
+                RECT r{}, b{};
+                if (pid != GetCurrentProcessId() || !IsWindowVisible(hw) || !GetClientRect(hw, &r)) return TRUE;
+                HWND& best = *reinterpret_cast<HWND*>(lp);
+                if (!best || !GetClientRect(best, &b) || r.right * r.bottom > b.right * b.bottom) best = hw;
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&wnd));
+        }
+        RECT r{};
+        if (wnd && GetClientRect(wnd, &r) && r.right > 0 && r.bottom > 0) { cw = r.right; ch = r.bottom; }
+    }
+    w = cw; h = ch;
+    return cw > 0;
+}
+
+float AspectScale() {   // 1 at 16:9, larger on narrower screens
+    int w = 0, h = 0;
+    return RenderSize(w, h) ? (16.0f / 9.0f) * float(h) / float(w) : 1.0f;
+}
+
+const char* CardSetDict() {
+    static const char* sets[] = {"card_set_1", "card_set_2", "card_set_3", "card_set_4",
+                                 "card_set_5", "card_set_6", "card_set_7", "card_set_8"};
+    for (const char* d : sets)
+        if (shv::TxdLoaded(d)) return d;
+    shv::RequestTxd("card_set_1");
+    return nullptr;
+}
+
+std::string CardTexture(int card) {   // "HEARTS_A", "CLUBS_10"
+    static const char* suits[] = {"CLUBS_", "DIAMONDS_", "HEARTS_", "SPADES_"};   // poker::card suit order c,d,h,s
+    static const char* ranks[] = {"2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"};
+    return std::string(suits[card % 4]) + ranks[card / 4];
+}
+
+void DrawSeatCards(const Frame& f) {
+    if (!f.fromTable || !g_cfg.peek || f.seats.empty()) return;
+    const char* dict = CardSetDict();
+    if (!dict) return;
+    const float a = AspectScale();
+    const float baseX = 0.18f, baseY = 0.83f + 0.117f * (a - 1.0f), stepY = -0.0915f;
+    const float w = 0.02f * a, h = 0.045f, gap = 0.02f * a;
+
+    bool predict = f.finalBoard.size() == 5 && IsCard(f.mine[0]) && IsCard(f.mine[1]);
+    uint32_t me = 0;
+    auto score = [&](const int hc[2]) {
+        int c[7] = {hc[0], hc[1]};
+        for (int i = 0; i < 5; ++i) c[2 + i] = f.finalBoard[size_t(i)];
+        return Evaluate(c, 7);
+    };
+    if (predict) me = score(f.mine);
+
+    shv::SetDrawOrder(7);
+    for (auto& s : f.seats) {
+        int seat = int(s.offset);
+        if (seat < 0 || seat >= 6 || f.seatRow[seat] == 0 || g_folded.count(s.offset)) continue;
+        float y = baseY + float(f.seatRow[seat] - 1) * stepY;
+        for (int i = 0; i < 2; ++i) shv::DrawSprite(dict, CardTexture(s.cards[i]).c_str(), baseX + gap * float(i), y, w, h);
+        // Their hand, and whether it beats yours by the river.
+        std::string label = DescribeHand(s.cards, f.board);
+        Col c = kWhite;
+        if (predict) {
+            uint32_t o = score(s.cards);
+            c = o > me ? kRed : o == me ? kYellow : kGreen;
+        }
+        Text(label, baseX + gap + w / 2 + 0.006f, y - 0.011f, 20, c);
+    }
+    shv::SetDrawOrder(1);
 }
 
 void DrawBlackjack(const bj::Snapshot& s) {
@@ -1016,7 +1115,7 @@ void Tick() {
     WriteState(f);
 
     if (bjStack) DrawBlackjack(bjSnap);
-    else DrawHud(f);
+    else { DrawHud(f); DrawSeatCards(f); }
 
     if (g_menuOpen) {
         std::vector<Item> items = BuildPage(f);

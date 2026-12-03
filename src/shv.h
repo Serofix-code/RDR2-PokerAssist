@@ -79,6 +79,13 @@ inline void DisplayText(const char* s, float x, float y) { Invoke<void>(0xD79334
 // UIDEBUG text: draws HTML-ish formatted text in the game's own fonts (<FONT FACE='$title'>).
 inline void BgSetTextColor(int r, int g, int b, int a) { Invoke<void>(0x16FA5CE47F184F1Eull, r, g, b, a); }
 inline void BgDisplayText(const char* s, float x, float y) { Invoke<void>(0x16794E044C9EFB58ull, s, x, y); }
+// Sprites from a streamed texture dictionary (the game's own card pictures live in card_set_N).
+inline void RequestTxd(const char* d) { Invoke<void>(0xC1BA29DF5631B0F8ull, d, false); }
+inline bool TxdLoaded(const char* d) { return Invoke<int>(0x54D6900929CCF162ull, d) != 0; }
+inline void SetDrawOrder(int order) { Invoke<void>(0xCFCC78391C8B3814ull, order); }
+inline void DrawSprite(const char* dict, const char* name, float x, float y, float w, float h, int a = 255) {
+    Invoke<void>(0xC9884ECADE94CB34ull, dict, name, x, y, w, h, 0.0f, 255, 255, 255, a, false);
+}
 inline void DrawRect(float x, float y, float w, float h, int r, int g, int b, int a) {
     Invoke<void>(0x405224591DF02025ull, x, y, w, h, r, g, b, a, false, false);
 }
